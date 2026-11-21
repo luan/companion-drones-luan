@@ -17,6 +17,7 @@ parser.add_argument("--repair-stress", action="store_true")
 parser.add_argument("--upgrade-stress", action="store_true")
 parser.add_argument("--crew-stress", action="store_true")
 parser.add_argument("--reservation-return", action="store_true")
+parser.add_argument("--spoiled-crafter", action="store_true", help="Spoil a crafter's ingredients mid-craft")
 parser.add_argument("--chatter", action="store_true", help="Capture idle, working and unavailable-owner dialogue checkpoints")
 parser.add_argument("--chatter-disabled", action="store_true", help="Disable chatter in the dialogue scenario")
 parser.add_argument("--chatter-style", choices=["deadpan", "unhinged", "roast", "sitcom", "scifi"], default="deadpan")
@@ -25,7 +26,7 @@ parser.add_argument("--aps-mod", type=Path, help="Any Planet Start release ZIP")
 args = parser.parse_args()
 if args.start_planet and not args.aps_mod:
     parser.error("--start-planet requires --aps-mod")
-args.space_age = args.space_age or args.playground or bool(args.start_planet)
+args.space_age = args.space_age or args.playground or args.spoiled_crafter or bool(args.start_planet)
 root = Path(__file__).resolve().parents[1]
 info = json.loads((root / "info.json").read_text())
 
@@ -71,6 +72,8 @@ def run(mode):
         (scenario / "control.lua").write_text('require("__base__/script/freeplay/control.lua")\n')
     elif args.reservation_return:
         (scenario / "control.lua").write_bytes((root / "tests/reservation-return.lua").read_bytes())
+    elif args.spoiled_crafter:
+        (scenario / "control.lua").write_bytes((root / "tests/spoiled-crafter.lua").read_bytes())
     elif args.chatter:
         (scenario / "control.lua").write_bytes((root / "tests/chatter.lua").read_bytes())
     else:

@@ -92,6 +92,21 @@ local function move(worker, position, surface, speed)
     return false
 end
 
+-- Crafters only load and produce normal quality.
+local function normal_contents(inventory)
+    local result = {}
+    for _, stack in ipairs(inventory.get_contents()) do
+        if stack.quality == "normal" then result[stack.name] = (result[stack.name] or 0) + stack.count end
+    end
+    return result
+end
+
+local function slot_count(items)
+    local slots = 0
+    for name, count in pairs(items) do slots = slots + math.ceil(count / prototypes.item[name].stack_size) end
+    return slots
+end
+
 function workers.update_crafters(companion, speed)
     for index = #(companion.crafters or {}), 1, -1 do
         local worker = companion.crafters[index]
@@ -117,39 +132,39 @@ function workers.update_crafters(companion, speed)
         end
         craft.last_tick = game.tick
         if craft.remaining == 0 and not craft.finished then
-            local plan = craft.plan
+            -- Ingredients can spoil aboard (Gleba nutrients, eggs), so plan from what is actually held.
+            local available, count, plan = normal_contents(craft.inventory), craft.count, craft.plan
+            local replan = false
+            for name, amount in pairs(plan.ingredients) do
+                if (available[name] or 0) < amount then replan = true end
+            end
             if craft.targets then
                 local needed = 0
                 for _, task in ipairs(craft.targets) do
                     if tasks.pending(task, companion.player.force) then needed = needed + task.item.count end
                 end
-                if needed < craft.count then
-                    local available = {}
-                    for _, stack in ipairs(craft.inventory.get_contents()) do available[stack.name] = stack.count end
-                    plan = needed > 0 and crafting.plan(crafting.recipes(companion.player, craft.item), available, craft.item, needed) or nil
-                    if plan then
-                        craft.count = needed
-                        local slots = 0
-                        for name, count in pairs(plan.outputs) do slots = slots + math.ceil(count / prototypes.item[name].stack_size) end
-                        craft.inventory.resize(#craft.inventory + slots)
-                    end
-                end
+                if needed < count then count, replan = needed, true end
+            end
+            if replan then
+                plan = count and count > 0
+                    and crafting.plan(crafting.recipes(companion.player, craft.item), available, craft.item, count) or nil
             end
             local valid = plan ~= nil
             for _, name in ipairs(plan and plan.steps or {}) do
                 if not crafting.recipe(companion.player, name) then valid = false; break end
             end
             if valid then
-                for name, count in pairs(plan.ingredients) do
-                    if count > 0 then assert(craft.inventory.remove{name = name, count = count} == count) end
+                -- Every ingredient is held above, and spoil results may keep freed slots, so add room for all outputs.
+                for name, amount in pairs(plan.ingredients) do
+                    if amount > 0 then assert(craft.inventory.remove{name = name, quality = "normal", count = amount} == amount) end
                 end
-                for name, count in pairs(plan.outputs) do
-                    assert(craft.inventory.insert{name = name, count = count} == count)
+                craft.inventory.resize(#craft.inventory + slot_count(plan.outputs))
+                for name, amount in pairs(plan.outputs) do
+                    assert(craft.inventory.insert{name = name, quality = "normal", count = amount} == amount)
                 end
-                craft.plan = plan
-                craft.produced = true
+                craft.plan, craft.count, craft.produced = plan, count, true
             end
-            craft.finished = true -- Ineligible recipes return their original ingredients.
+            craft.finished = true -- Ineligible or spoiled crafts return whatever they hold, spoilage included.
         end
         if craft.finished then
             -- Retract the feet and lift off before moving; keep delivered cargo safe throughout.
