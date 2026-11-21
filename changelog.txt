@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 4.1.6
+Date: 2026-11-21
+  Fixes:
+    - Fix a non-recoverable error when ingredients carried by a crafter spoil before the craft finishes, such as nutrients for a biochamber on Gleba.
+    - Return spoiled and unused ingredients to the player and retry the task with fresh materials.
+---------------------------------------------------------------------------------------------------
 Version: 4.1.5
 Date: 2026-10-28
   Features:
