@@ -26,7 +26,8 @@ parser.add_argument("--aps-mod", type=Path, help="Any Planet Start release ZIP")
 args = parser.parse_args()
 if args.start_planet and not args.aps_mod:
     parser.error("--start-planet requires --aps-mod")
-args.space_age = args.space_age or args.playground or args.spoiled_crafter or bool(args.start_planet)
+# Crew stress builds quality ghosts, which need the quality mod that ships with Space Age.
+args.space_age = args.space_age or args.playground or args.crew_stress or args.spoiled_crafter or bool(args.start_planet)
 root = Path(__file__).resolve().parents[1]
 info = json.loads((root / "info.json").read_text())
 
@@ -101,7 +102,8 @@ def run(mode):
     lines = []
     for line in process.stdout:
         lines.append(line)
-        if "COMPANION INTEGRATION PASS" in line or "Error" in line:
+        # Steam reports an error at startup whenever its client is closed; it does not affect the run.
+        if "COMPANION INTEGRATION PASS" in line or ("Error" in line and "SteamContextInterface" not in line):
             process.terminate()
             break
     remaining, _ = process.communicate(timeout=10)
