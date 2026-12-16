@@ -674,7 +674,7 @@ function Companion:try_to_shove_inventory()
     local inventory = self:get_inventory()
     inventory.sort_and_merge()
     local total_inserted = 0
-    local storage_chests
+    local network
     local reserved = {}
     for key, task in pairs(self.crafted_tasks or {}) do
         if tasks.pending(task, self.player.force) and task.entity.surface == self.entity.surface
@@ -695,16 +695,15 @@ function Companion:try_to_shove_inventory()
                 if inserted > 0 then stack.count = stack.count - inserted end
                 total_inserted = total_inserted + inserted
                 if stack.valid_for_read then
-                    storage_chests = storage_chests or self:supply_chests()
-                    for _, chest in ipairs(storage_chests) do
-                        if chest.type == "logistic-container" and chest.prototype.logistic_mode == "storage"
-                            and not chest.to_be_deconstructed(self.player.force) then
-                            local filter = chest.storage_filter
-                            if not filter or (filter.name == stack.name and filter.quality == stack.quality.name) then
-                                total_inserted = total_inserted + chest.get_inventory(defines.inventory.chest).transfer_from_stack(stack)
-                                if not stack.valid_for_read then break end
-                            end
-                        end
+                    if network == nil then network = self:supply_network() or false end
+                    -- The network picks storage chests and honours their filters.
+                    while network and stack.valid_for_read do
+                        local point = network.select_drop_point{stack = stack, members = "storage"}
+                        local chest = point and point.owner
+                        if not chest or chest.type ~= "logistic-container" or chest.to_be_deconstructed(self.player.force) then break end
+                        local moved = chest.get_inventory(defines.inventory.chest).transfer_from_stack(stack)
+                        if moved == 0 then break end
+                        total_inserted = total_inserted + moved
                     end
                 end
                 if stack.valid_for_read then self:set_status({"companion-status.cargo-full"}) end
@@ -903,35 +902,40 @@ function Companion:supply_network()
     end
 end
 
-function Companion:supply_chests()
+-- Owner supplies beyond crews: the nearest electrical network's chest index and the shared logistics network.
+-- Neither enumerates chests, so searches stay cheap in large factories.
+function Companion:supplies()
     local surface = self.player.physical_surface
-    if surface.platform or self.entity.surface ~= surface then return {} end
-    local pd = script_data.player_data[self.player.index]
-    if pd.chest_surface ~= surface or pd.chest_force ~= self.player.force or game.tick >= (pd.next_chest_scan or 0) then
-        pd.chest_surface, pd.chest_force, pd.next_chest_scan = surface, self.player.force, game.tick + 60
-        pd.chests = supply.chests(self.player)
-        local network = self:supply_network()
-        if network then
-            for _, chest in ipairs(surface.find_entities_filtered{force = self.player.force,
-                type = {"container", "logistic-container", "infinity-container", "linked-container"}}) do
-                if surface.find_logistic_network_by_position(chest.position, chest.force) == network then
-                    pd.chests[#pd.chests + 1] = chest
-                end
-            end
-        end
-        table.sort(pd.chests, function(a, b) return a.unit_number < b.unit_number end)
+    if surface.platform or self.entity.surface ~= surface then return end
+    return supply.index(self.player), self:supply_network()
+end
+
+-- Visit inventories that may hold item, crews first, until visit returns true.
+function Companion:visit_supplies(item, visit)
+    for _, inventory in ipairs(self:nearby_inventories()) do
+        if visit(inventory) then return true end
     end
-    local chests, inventories = {}, {}
-    for _, chest in ipairs(pd.chests) do
-        if chest.valid and chest.force == self.player.force and not chest.to_be_deconstructed(self.player.force) then
-            local inventory = chest.get_inventory(defines.inventory.chest)
-            if inventory and not inventories[inventory] then
-                inventories[inventory] = true
-                chests[#chests + 1] = chest
-            end
+    local index, network = self:supplies()
+    local force = self.player.force
+    for _, chest in ipairs(supply.holders(index, item, network)) do
+        if chest.valid and not chest.to_be_deconstructed(force) then
+            local done = visit(chest.get_inventory(defines.inventory.chest))
+            supply.touch(index, chest, force)
+            if done then return true end
         end
     end
-    return chests
+    if not network then return false end
+    local query = {name = item.name, quality = item.quality or "normal"}
+    -- The network picks each next chest; stop when a visit leaves it unchanged.
+    while true do
+        local point = network.select_pickup_point{name = query, position = self.player.physical_position, include_buffers = true}
+        local chest = point and point.owner
+        if not chest or chest.type ~= "logistic-container" or chest.to_be_deconstructed(force) then return false end
+        local inventory = chest.get_inventory(defines.inventory.chest)
+        local before = inventory.get_item_count(query)
+        if visit(inventory) then return true end
+        if inventory.get_item_count(query) == before then return false end
+    end
 end
 
 function Companion:nearby_inventories()
@@ -959,7 +963,8 @@ function Companion:available_items(item)
     local query = {name = item.name, quality = item.quality or "normal"}
     local count = 0
     for _, inventory in ipairs(self:nearby_inventories()) do count = count + inventory.get_item_count(query) end
-    for _, chest in ipairs(self:supply_chests()) do count = count + chest.get_inventory(defines.inventory.chest).get_item_count(query) end
+    local index, network = self:supplies()
+    count = count + supply.count(index, query, network) + (network and network.get_item_count(query) or 0)
     if self:distance(self.player.physical_position) <= follow_range then
         local inventory = self.player.get_main_inventory()
         if inventory then count = count + inventory.get_item_count(query) end
@@ -1014,15 +1019,11 @@ local function transfer_item(item, source, destination)
 end
 
 function Companion:find_and_take_from_player(item)
-    for _, inventory in ipairs(self:nearby_inventories()) do
-        if inventory ~= self:get_inventory() then
-            item.count = item.count - transfer_item(item, inventory, self:get_inventory())
-            if item.count == 0 then return true end
-        end
-    end
-    for _, chest in ipairs(self:supply_chests()) do
-        if self:take_item(item, chest) then return true end
-    end
+    local trunk = self:get_inventory()
+    if self:visit_supplies(item, function(inventory)
+        if inventory ~= trunk then item.count = item.count - transfer_item(item, inventory, trunk) end
+        return item.count == 0
+    end) then return true end
     if self:distance(self.player.physical_position) > follow_range then return false end
     if self:take_item(item, self.player) then return true end
     local vehicle = self.player.vehicle
@@ -1037,15 +1038,20 @@ function Companion:try_to_craft(item, keys, recipes, targets)
     local stats = script_data.player_data[self.player.index].stats or set_companion_stats(self.player)
     local capacity = crafting_capacity(self.player, stats.planet_upgrades)
     if #self.crafters >= capacity or item.quality ~= "normal" or not self.player.character then return false end
-    local available, sources = {}, {}
-    for _, inventory in ipairs(self:nearby_inventories()) do sources[#sources + 1] = inventory end
-    for _, chest in ipairs(self:supply_chests()) do sources[#sources + 1] = chest.get_inventory(defines.inventory.chest) end
-    sources[#sources + 1] = self.player.get_main_inventory()
-    for _, inventory in ipairs(sources) do
-        for _, stack in pairs(inventory.get_contents()) do
+    local available, main = {}, self.player.get_main_inventory()
+    local function add(contents)
+        for _, stack in pairs(contents) do
             if stack.quality == "normal" then available[stack.name] = (available[stack.name] or 0) + stack.count end
         end
     end
+    for _, inventory in ipairs(self:nearby_inventories()) do add(inventory.get_contents()) end
+    local index, network = self:supplies()
+    for key, count in pairs(supply.contents(index, network)) do
+        local name = key:match("^(.*):normal$")
+        if name then available[name] = (available[name] or 0) + count end
+    end
+    if network then add(network.get_contents()) end
+    add(main.get_contents())
     local stock = {}
     for name, count in pairs(available) do stock[name] = count end
     for key, count in pairs(self:incoming_items()) do
@@ -1065,12 +1071,13 @@ function Companion:try_to_craft(item, keys, recipes, targets)
     local transfers = {}
     for name, count in pairs(plan.ingredients) do
         local remaining = count
-        for _, source in ipairs(sources) do
+        local function take(source)
             local moved = transfer_item({name = name, count = remaining}, source, inventory)
-            transfers[#transfers + 1] = {source = source, name = name, count = moved}
+            if moved > 0 then transfers[#transfers + 1] = {source = source, name = name, count = moved} end
             remaining = remaining - moved
-            if remaining == 0 then break end
+            return remaining == 0
         end
+        if not self:visit_supplies({name = name}, take) then take(main) end
         if remaining > 0 then
             for _, transfer in ipairs(transfers) do
                 transfer_item({name = transfer.name, count = transfer.count}, inventory, transfer.source)
@@ -2346,10 +2353,12 @@ script.on_event(defines.events.on_gui_click, on_gui_click)
 script.on_configuration_changed(function(e)
     bind_storage()
     storage.dialogue_counts = nil -- Locale pools may have changed with the mod update.
+    storage.supply_grids = nil -- Supply indexes rebuild from the factory in their current format.
     storage.companion_update_interval = settings.startup["set-update-interval"].value or 5
     reseed_defaults()
     for player_index, player_data in pairs (script_data.player_data) do
 
+        player_data.chests, player_data.chest_surface, player_data.chest_force, player_data.next_chest_scan = nil, nil, nil, nil
         if player_data.last_search_offset then
             player_data.last_job_search_offset = player_data.last_search_offset
             player_data.last_attack_search_offset = player_data.last_search_offset
