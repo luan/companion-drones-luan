@@ -309,13 +309,13 @@ script.on_event(defines.events.on_tick, function(event)
         local port = assert(surface.create_entity{name = "roboport", position = {0, 10}, force = player.force})
         port.energy = port.electric_buffer_size
         storage.craft_port = port
-        local chest = assert(surface.create_entity{name = "requester-chest", position = {1, 10}, force = player.force})
+        local chest = assert(surface.create_entity{name = "passive-provider-chest", position = {1, 10}, force = player.force})
         chest.insert{name = "iron-plate", count = 100}
         storage.craft_chest = chest
         player.get_main_inventory().clear()
         storage.recursive_craft = ghost("transport-belt", {8, 0}, nil, surface)
     elseif elapsed == 1300 then
-        check(storage.recursive_craft.valid, false, "craft belt with intermediate gear from requester chest")
+        check(storage.recursive_craft.valid, false, "craft belt with intermediate gear from logistics chest")
         check(storage.craft_chest.get_item_count("iron-plate"), 97, "recursive craft consumes exactly three iron")
         check(player.crafting_queue_size, 0, "recursive craft does not use player queue")
         for _, robot in pairs(storage.escorts or {}) do check(robot.valid, false, "single-use escort expired") end

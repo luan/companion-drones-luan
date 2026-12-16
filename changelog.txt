@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 4.1.7
+Date: 2026-12-16
+  Changes:
+    - Draw logistics supplies from the network's storage, provider and buffer chests. Other chests under roboports supply the crew when poles also cover them.
+  Fixes:
+    - Fix periodic hitches in large factories while construction is pending. Work searches no longer scan every supply chest.
+    - Reach supply chests across the whole electrical network in large factories, not only the poles scanned first.
+---------------------------------------------------------------------------------------------------
 Version: 4.1.6
 Date: 2026-11-21
   Fixes:
